@@ -2,7 +2,7 @@
 % 修改点：由 VideoReader 改为 imageDatastore 或 dir 循环读取
 
 %% 1. 设置路径与读取第一张图像
-imageDir = 'F:\4.27\7000-1\2026-04-27 140209'; % 替换为你的 BMP 文件夹路径
+imageDir = 'F:\Thin-wall modal analysis_20260430\4-27\images\7000-1\camera\2026-04-27 140209\'; % 替换为你的 BMP 文件夹路径
 filePattern = fullfile(imageDir, '*.bmp');
 bmpFiles = dir(filePattern);
 
@@ -119,13 +119,28 @@ colors = jet(8);
 
 figure('Name', '8点振动信号频谱', 'Color', 'w');
 hold on; grid on;
+h_spec = gobjects(8, 1);
 for i = 1:8
     Y = fft(detrend(current_signals(i, :)));
     P2 = abs(Y / L);
     P1 = P2(1 : floor(L/2)+1);
     P1(2:end-1) = 2 * P1(2:end-1);
-    plot(f, P1, 'Color', colors(i,:));
+    angle_deg = round(rad2deg(targetAngles(i)));
+    h_spec(i) = plot(f, P1, 'Color', colors(i,:), ...
+        'DisplayName', sprintf('Point %d (%d deg)', i, angle_deg));
+    h_spec(i).UserData = i;
 end
 title(['测点频谱 (总帧数: ' num2str(numFrames) ')']);
 xlabel('Frequency (Hz)'); ylabel('Magnitude');
 xlim([0, 3000]);
+lgd = legend('Location', 'best', 'FontSize', 9, ...
+    'TextColor', 'k', 'Color', [1 1 1], 'EdgeColor', [0.5 0.5 0.5]);
+lgd.ItemHitFcn = @specToggle;
+
+function specToggle(~, ev)
+    if strcmp(ev.Peer.Visible, 'on')
+        ev.Peer.Visible = 'off';
+    else
+        ev.Peer.Visible = 'on';
+    end
+end

@@ -1,148 +1,114 @@
-# Thin-Wall Modal Analysis
+# Thin-Wall Modal Identification
 
-MATLAB pipeline for sub-pixel edge detection and deviation analysis on thin-wall cylindrical parts using high-speed camera images.
-
----
-
-## File Overview
-
-| File | Description |
-|------|-------------|
-| `Main_Modal_identification.m` | **Main pipeline** — run this file |
-| `Plot_Edge_Analysis.m` | Visualization: edge masks, deviation curves, gradient/grayscale plots |
-| `Plot_Ray_Profile.m` | Visualization: radial ray profiles (grayscale / gradient / radial gradient) |
-| `Plot_Modal_Results.m` | Legacy visualization (currently commented out in Main) |
+MATLAB pipeline for full-field modal analysis of thin-wall cylindrical parts using high-speed camera images. The method extracts radial displacement time series from image sequences via optical flow and identifies circumferential mode shapes (K = 0, 1, 2, …) using polar beamforming with adaptive phase optimization.
 
 ---
 
-## Main Pipeline — `Main_Modal_identification.m`
+## Repository Structure
 
-### Overview
-
-Processes one frame from a BMP image sequence to detect the inner and outer edges of a thin-wall cylindrical part, fit circles to each edge, and compute per-pixel deviations and gradients for downstream modal analysis.
-
-### Parameters to Configure
-
-At the top of the file, set the image folder path:
-
-```matlab
-imgFolder = 'F:\...\camera\2026-04-26 195020\';
+```
+.
+├── @ModalAnalysis/                  # MATLAB class (edge detection & batch extraction)
+│   ├── ModalAnalysis.m              # Class definition (properties + method signatures)
+│   ├── run.m                        # Single-frame pipeline entry point
+│   ├── runFrame.m                   # Re-run on arbitrary frames (multi-frame comparison)
+│   ├── runBatch.m                   # Batch gray-scale time-series extraction (all frames)
+│   ├── step1_detectReference.m      # Hough-based reference circle detection
+│   ├── step2_extractEdges.m         # ROI cropping, Sobel gradient, Canny edge detection
+│   ├── step3_fitCircles.m           # K-Means inner/outer separation, circle fitting
+│   ├── plotOverview.m               # ROI + edge overlay overview figure
+│   ├── plotRayProfile.m             # Radial ray profile (gray / grad / radial grad)
+│   ├── plotEdgeAnalysis.m           # Edge mask & deviation analysis figures
+│   ├── plotRayTimeSeries.m          # Per-pixel time series & spectrum along a ray
+│   ├── plotMultiFrame.m             # Multi-frame comparison visualization
+│   ├── getFileList.m                # Sorted BMP file list helper
+│   ├── readFrame.m                  # Single-frame read helper
+│   ├── toggleRay.m                  # Legend click callback (ray plots)
+│   └── toggleSeries.m              # Legend click callback (series plots)
+│
+├── Main_Modal_identification.m      # Main script — run this to process a dataset
+├── Polar_Beamforming.m              # Optical flow + polar beamforming modal analysis
+├── saveMAData.m                     # Export ModalAnalysis object to plain .mat struct
+└── .gitignore
 ```
 
-Key tunable parameters (in-line):
+---
 
-| Parameter | Location | Default | Meaning |
-|-----------|----------|---------|---------|
-| `numInitFrames` | line 7 | `5` | Frames averaged for reference circle |
-| `roiMargin` | line 30–31 | `±10 px` | ROI half-width around reference radius |
-| `gradNormFactor` | line 59 | `1/8` | Sobel normalization factor |
-| `innerEdgeLo/Hi` | line 106–107 | `-3 / +1 px` | Inner circle band limits |
-| `outerEdgeLo/Hi` | line 108–109 | `-1 / +3.5 px` | Outer circle band limits |
-| `phaseAngles_deg` | line 169 | `0:45:315 + 30°` | Ray directions for `Plot_Ray_Profile` |
+## Quick Start
 
-### Pipeline Steps
+### Step 1 — Edge detection & time-series extraction
 
-#### STEP 1 — Reference Circle Detection
+Edit the image folder path in `Main_Modal_identification.m`, then run:
 
-- Reads the first `numInitFrames` frames
-- Detects the dominant dark circle in each frame via `imfindcircles` (Hough transform), searching within 35 %–55 % of the shorter image dimension
-- Averages center and radius across frames → `referenceCenter`, `referenceRadius`
-- Defines annular ROI: `roiInnerRadius = referenceRadius − 10 px`, `roiOuterRadius = referenceRadius + 10 px`
+```matlab
+ma = ModalAnalysis('path/to/bmp/images/');
+ma.run();           % detect reference circle, extract edges for frame 1
+ma.runBatch();      % extract gray-scale time series for all frames
+saveMAData(ma, 'ma_data.mat');
+```
 
-#### STEP 2 — ROI Cropping & Edge Detection
+Key tunable parameters (set before `run()`):
 
-- Crops a bounding-box sub-image (`subImage`) around the ROI
-- Computes Sobel gradients (`Gx`, `Gy`, `gradMag`) with `1/8` normalization
-- Runs Canny edge detection on the **full sub-image** (not zero-padded) to avoid artificial boundary edges
-- Masks result to the annular ROI → `finalEdges`
-- Pre-computes per-pixel phase angle map (`thetaMap`) and radial gradient image (`roiGradRadial`) for later ray profiling
+| Parameter | Default | Meaning |
+|-----------|---------|---------|
+| `ma.numInitFrames` | `5` | Frames averaged for reference circle |
+| `ma.min_pixels` | `400` | Connected-component area threshold for noise removal |
+| `ma.Fs` | `6000` | Camera frame rate (Hz) |
 
-#### STEP 3 — Circle Fitting & Edge Extraction
+### Step 2 — Polar beamforming modal analysis
 
-1. Splits `finalEdges` into inner / outer groups by comparing each pixel's distance to `referenceRadius`
-2. Feeds each group into a second `imfindcircles` call (TwoStage, Sensitivity 0.99) to obtain precise fitted circles:
-   - `innerCircleCenter`, `innerCircleRadius`
-   - `outerCircleCenter`, `outerCircleRadius`
-3. Builds non-symmetric band masks around each fitted circle:
-   - Inner band: `[innerCircleRadius + innerEdgeLo, innerCircleRadius + innerEdgeHi]`
-   - Outer band: `[outerCircleRadius + outerEdgeLo, outerCircleRadius + outerEdgeHi]`
-4. Intersects band masks with `finalEdges` → `innerEdgeMask`, `outerEdgeMask`, `roiEdgesMask`
-5. For every pixel in each mask, computes (stored as column vectors sorted by order of `find()`):
-   - `*EdgeDev` — signed radial deviation from fitted circle (px), positive = outward
-   - `*EdgeTheta` — phase angle (°), 0° = right, clockwise
-   - `*EdgeGradRad` — radial component of Sobel gradient
-   - `*EdgeGray` — raw grayscale intensity
+Open `Polar_Beamforming.m` and run section by section:
 
-### Output Struct `res`
-
-All results are packed into `res` and passed to visualization functions:
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `subImage` | 2-D double | Cropped grayscale sub-image |
-| `xMin/xMax/yMin/yMax` | scalar | Bounding box in full-image coordinates |
-| `referenceCenter` | 1×2 | Hough-averaged circle center (global, col/row) |
-| `centerLocal` | 1×2 | Same center in sub-image coordinates (col/row) |
-| `referenceRadius` | scalar | Hough-averaged radius (px) |
-| `roiInnerRadius` | scalar | ROI inner boundary radius |
-| `roiOuterRadius` | scalar | ROI outer boundary radius |
-| `roiGray` | 2-D | Grayscale within annular ROI (zero elsewhere) |
-| `roiGrad` | 2-D | Gradient magnitude within ROI |
-| `roiGradRadial` | 2-D | Radial gradient within ROI |
-| `finalEdges` | 2-D logical | Canny edges clipped to ROI |
-| `innerCircleCenter` | 1×2 | Fitted inner circle center (sub-image, col/row) |
-| `innerCircleRadius` | scalar | Fitted inner circle radius (px) |
-| `outerCircleCenter` | 1×2 | Fitted outer circle center |
-| `outerCircleRadius` | scalar | Fitted outer circle radius |
-| `innerEdgeMask` | 2-D logical | Final inner edge pixels |
-| `outerEdgeMask` | 2-D logical | Final outer edge pixels |
-| `CircleMask` | 2-D logical | Union of both band masks |
-| `roiEdgesMask` | 2-D logical | Union of inner and outer edge masks |
-| `innerEdgeDev` | N×1 | Inner edge deviation per pixel (px) |
-| `innerEdgeTheta` | N×1 | Inner edge phase angle per pixel (°) |
-| `innerEdgeGradRad` | N×1 | Inner edge radial gradient per pixel |
-| `innerEdgeGray` | N×1 | Inner edge grayscale per pixel |
-| `outerEdgeDev` | M×1 | Outer edge deviation per pixel (px) |
-| `outerEdgeTheta` | M×1 | Outer edge phase angle per pixel (°) |
-| `outerEdgeGradRad` | M×1 | Outer edge radial gradient per pixel |
-| `outerEdgeGray` | M×1 | Outer edge grayscale per pixel |
+| Section | Output |
+|---------|--------|
+| **Step 1** | Intensity matrix `It` (detrended); time-domain & spectrum check (3×2 subplots) |
+| **Step 2** | Radial gradient `G_rad`; outlier-replaced `1/G_rad` vs phase angle |
+| **Step 3** | Radial displacement `u_rad = -It / G_rad` (optical flow); pixel-level check |
+| **Step 4.1** | Preview: polar filter shape + spectrum for each mode order at a fixed `theta0` |
+| **Step 4.2** | Adaptive `theta0` optimization per mode order (peak in user-specified frequency band) |
+| **Step 5** | Final modal time signals `z(K,t)` and amplitude spectra `|Z(K,f)|` |
 
 ---
 
-## Visualization Functions
+## Pipeline Details
 
-### `Plot_Edge_Analysis(res)`
+### ModalAnalysis Class
 
-Produces two figures:
+**`run()`** executes three internal steps on the first (reference) frame:
 
-**Figure 1 — Edge Mask Comparison** (3 subplots, linked axes)
-- `finalEdges` / `CircleMask` / `roiEdgesMask`, each overlaid with fitted inner (green) and outer (red) circles
-- Click legend entries to toggle green/red lines across all three subplots simultaneously
+1. **Reference circle detection** — averages Hough circle fits over `numInitFrames` frames to obtain a stable center and radius; defines inner/outer ROI boundaries (±10 px around the reference radius).
+2. **Edge extraction** — crops a bounding-box sub-image, computes Sobel gradients, runs Canny edge detection inside the annular ROI, and builds a radial gradient image (`Gradial = Gx·cosφ + Gy·sinφ`).
+3. **Circle fitting** — separates inner and outer edge pixels via 1-D K-Means on radial distance, fits a circle to each group, and stores per-pixel phase angle, radial deviation, grayscale, and gradient in `inner`, `outer`, and `dual` (union) structs.
 
-**Figure 2 — Edge Circle Fitting & Deviation Analysis** (3×2 layout)
-- Left column: `roiEdgesMask` with fitted circles
-- Right top: outer edge deviation vs phase angle (line, sorted by θ)
-- Right middle: inner edge deviation vs phase angle
-- Right bottom: radial gradient (left axis) + grayscale intensity (right axis, 128 aligned to 0) vs phase angle — inner (green) and outer (red)
-- All legend entries across all subplots are cross-linked: clicking any inner/outer entry toggles that group in every subplot
+**`runBatch()`** uses the `dual` edge mask from `run()` as a fixed spatial template and reads every BMP frame to build the gray-scale time-series matrix `batch_grayTS` (nPixels × nFrames), sorted in ascending phase angle order.
 
-### `Plot_Ray_Profile(res, phaseAngles_deg)`
+### Polar Beamforming
 
-Plots 1-D radial profiles along specified ray directions:
-- Left: ROI grayscale image with ray overlays
-- Right top/middle/bottom: grayscale intensity / gradient magnitude / radial gradient along each ray
-- Legend click toggles a ray across all four subplots simultaneously
+The optical flow constraint `I_t + G_rad · u_rad = 0` converts intensity change to radial displacement:
+
+```
+u_rad(θ, t) = -I_t(θ, t) / G_rad(θ)
+```
+
+The K-th circumferential mode coordinate is extracted by spatial projection:
+
+```
+z_K(t) = w̃_K(θ₀)ᵀ · U_rad
+```
+
+where `w̃_K(θ₀) = cos(K·θ − θ₀) / ‖cos(K·θ − θ₀)‖₂`.
+
+**Adaptive phase optimization (Step 4.2):** For each mode order K, `θ₀` is swept over `[0, π/K)` (exploiting the periodicity of the K-petal pattern). The optimal `θ₀` maximizes the spectral peak amplitude within a user-specified frequency band, isolating the true modal axis from structural asymmetry or off-axis excitation.
 
 ---
 
 ## Requirements
 
-- MATLAB R2019b or later
-- Image Processing Toolbox (`imfindcircles`, `imgradientxy`, `edge`)
+- MATLAB R2020b or later  
+- Image Processing Toolbox (`imfindcircles`, `imgradientxy`, `edge`, `bwareaopen`)
 
 ---
 
 ## Data
 
-Image sequences are stored in date-labelled subfolders (`4-21` … `4-27`), each containing BMP frames from a high-speed camera.  
-Image files are **not tracked by git** (see `.gitignore`).
+BMP image sequences are stored in date-labelled subfolders and are **not tracked by git** (excluded via `.gitignore`). The exported `ma_data.mat` is also excluded.

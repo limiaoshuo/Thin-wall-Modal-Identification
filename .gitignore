@@ -14,5 +14,8 @@
 *.mex*
 *.p
 
+# Large data files
+*.mat
+
 # Claude internal
 .claude/
